@@ -394,6 +394,7 @@ SESSION_DIR/
                   monitor, button, click_type, window_title, app_name, screenshot
   raw/            original PNG screenshots (never modified)
   work/           editable copies (blur)
+  .lock           empty; held while a build or an edit is writing
   steps.json      canonical steps (titles, descriptions, image paths, coordinates)
   guide.md, images/, guide.html
 ```

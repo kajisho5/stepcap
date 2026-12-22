@@ -39,7 +39,7 @@ from stepcap.build.pipeline import (
     parse_formats,
     run_build,
 )
-from stepcap.session import STEPS_FILE, SessionError, is_session, write_json
+from stepcap.session import STEPS_FILE, SessionError, is_session, session_lock, write_json
 
 MAX_BODY = 1_000_000
 MAX_ARROWS = 10
@@ -74,11 +74,10 @@ class EditApp:
         self.session = Path(session)
         if not is_session(self.session):
             raise SessionError(f"{self.session} is not a stepcap session")
-        self.lock = threading.Lock()
 
     # --------------------------------------------------------------- steps
     def get_steps(self) -> dict[str, Any]:
-        with self.lock:
+        with session_lock(self.session):
             doc = steps_mod.load_steps(self.session)
             if doc is None:
                 _, doc = load_or_create_steps(self.session, BuildOptions(), BuildResult("", 0))
@@ -93,7 +92,7 @@ class EditApp:
         items = body.get("steps")
         if not isinstance(items, list):
             raise ApiError(400, "'steps' must be a list")
-        with self.lock:
+        with session_lock(self.session):
             doc = steps_mod.load_steps(self.session)
             if doc is None:
                 raise ApiError(409, "steps.json does not exist yet; reload the page")
@@ -148,7 +147,7 @@ class EditApp:
             or not all(isinstance(v, (int, float)) for v in rect)
         ):
             raise ApiError(400, "rect must be [x, y, width, height] in image pixels")
-        with self.lock:
+        with session_lock(self.session):
             path = steps_mod.ensure_work_copy(self.session, sid)
             img = Image.open(path).convert("RGB")
             x, y, w, h = (round(v) for v in rect)
@@ -171,7 +170,7 @@ class EditApp:
             or not all(isinstance(v, (int, float)) for v in rect)
         ):
             raise ApiError(400, "rect must be [x, y, width, height] in image pixels, or null")
-        with self.lock:
+        with session_lock(self.session):
             doc = steps_mod.load_steps(self.session)
             if doc is None:
                 raise ApiError(409, "steps.json does not exist yet; reload the page")
@@ -199,7 +198,7 @@ class EditApp:
         arrows = body.get("arrows")
         if not isinstance(arrows, list) or len(arrows) > MAX_ARROWS:
             raise ApiError(400, f"arrows must be a list of at most {MAX_ARROWS} items")
-        with self.lock:
+        with session_lock(self.session):
             doc = steps_mod.load_steps(self.session)
             if doc is None:
                 raise ApiError(409, "steps.json does not exist yet; reload the page")
@@ -232,7 +231,7 @@ class EditApp:
 
     def set_options(self, body: dict[str, Any]) -> dict[str, Any]:
         """Guide-wide drawing options saved in steps.json (used by every build)."""
-        with self.lock:
+        with session_lock(self.session):
             doc = steps_mod.load_steps(self.session)
             if doc is None:
                 raise ApiError(409, "steps.json does not exist yet; reload the page")
@@ -255,10 +254,10 @@ class EditApp:
 
     def reset_image(self, body: dict[str, Any]) -> dict[str, Any]:
         sid = self._sid(body.get("screenshot"))
-        with self.lock:
+        with session_lock(self.session):
             # automatic blurs of this screenshot are undone too, recorded before the image is
             # restored; it stays checked, so the next build does not blur it again (the
-            # person decided). A build racing this is caught by the next one (_forget_undone).
+            # person decided).
             doc = steps_mod.load_steps(self.session)
             state = (doc or {}).get(screen_blur.DOC_KEY)
             if doc is not None and state and state.get("blurs"):
@@ -275,8 +274,7 @@ class EditApp:
             formats = parse_formats(str(body.get("formats") or "md,html,checklist"))
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
-        with self.lock:
-            res = run_build(self.session, BuildOptions(formats=formats))
+        res = run_build(self.session, BuildOptions(formats=formats))  # takes the session lock
         return {"ok": True, **res.to_dict()}
 
 

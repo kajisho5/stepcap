@@ -11,7 +11,7 @@ from typing import Any
 
 from stepcap.build.pipeline import BuildOptions, BuildResult, load_or_create_steps
 from stepcap.redact import redact_obj
-from stepcap.session import STEPS_FILE, load_session, write_json
+from stepcap.session import STEPS_FILE, load_session, session_lock, write_json
 
 
 def load_recording(
@@ -23,9 +23,10 @@ def load_recording(
     ``dry_run``; the build's warnings (e.g. screenshots not checked) go to ``warnings``.
     """
     built = BuildResult("", 0)
-    meta, doc = load_or_create_steps(session, BuildOptions(dry_run=dry_run), built)
+    with session_lock(session):
+        meta, doc = load_or_create_steps(session, BuildOptions(dry_run=dry_run), built)
+        write_json(session / STEPS_FILE, doc)  # keep migrations / first-time steps.json
     if warnings is not None:
         warnings.extend(built.warnings)
-    write_json(session / STEPS_FILE, doc)  # keep migrations / first-time steps.json
     _, events = load_session(session)
     return meta, doc, [redact_obj(ev) for ev in events]

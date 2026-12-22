@@ -125,3 +125,13 @@ def test_voice_check():
     p = probes(platform="darwin", voice={"missing": [], "microphone_error": "no input device"})
     checks = by_id(doctor.evaluate(p))
     assert checks["voice"].status == doctor.WARN and "Microphone" in checks["voice"].fix
+
+
+def test_secrets_check_needs_the_ocr_engine():
+    found = {"secrets": "/usr/bin/detection", "secrets_problem": None}
+    assert by_id(doctor.evaluate(probes(**found)))["secrets"].status == doctor.OK
+    found["secrets_problem"] = "tesseract was not found"
+    check = by_id(doctor.evaluate(probes(**found)))["secrets"]
+    assert check.status == doctor.INFO
+    assert "tesseract was not found" in check.detail and "not checked" in check.detail
+    assert "/usr/bin/detection doctor" in check.fix

@@ -12,7 +12,7 @@ from PIL import Image, features
 from stepcap import __version__
 from stepcap.build import annotate, checklist, html, markdown, naming, screen_blur
 from stepcap.build import steps as steps_mod
-from stepcap.session import STEPS_FILE, SessionError, load_session, write_json
+from stepcap.session import STEPS_FILE, SessionError, load_session, session_lock, write_json
 
 IMAGES_DIR = "images"
 GUIDE_MD = "guide.md"
@@ -126,7 +126,15 @@ def load_or_create_steps(session: Path, opt: BuildOptions, res: BuildResult):
 
 
 def run_build(session: Path, opt: BuildOptions) -> BuildResult:
+    """Build the guide. Holds the session's lock, except in a dry run (nothing is written)."""
     session = Path(session)
+    if opt.dry_run:
+        return _build(session, opt)
+    with session_lock(session):
+        return _build(session, opt)
+
+
+def _build(session: Path, opt: BuildOptions) -> BuildResult:
     if not 1 <= opt.quality <= 100:
         raise ValueError("--quality must be between 1 and 100")
     if opt.image_format not in annotate.FORMATS:

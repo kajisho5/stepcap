@@ -5,19 +5,23 @@ SESSION_DIR/
   events.jsonl   one event per line (append-only while recording)
   raw/           original screenshots - never modified after recording
   work/          working copies touched by build/edit (blur etc.)
+  .lock          held while a process changes work/ or steps.json (session_lock)
   steps.json     canonical, editable list of steps (written by build/edit)
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
 import sys
 import threading
+import time
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from stepcap import __version__
 from stepcap.redact import redact_obj
@@ -29,6 +33,7 @@ VOICE_FILE = "voice.jsonl"  # written by `record --voice` (stepcap.voice), merge
 STEPS_FILE = "steps.json"
 RAW_DIR = "raw"
 WORK_DIR = "work"
+LOCK_FILE = ".lock"  # empty; only its lock matters
 # 1: v0.1.0 - v0.1.3. 2: events.jsonl may also hold context events without "id"
 # (app_switch, url, clipboard, terminal) that carry "seq"; nothing else changed.
 SESSION_FORMAT = 2
@@ -91,6 +96,49 @@ def read_json(path: Path) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+if sys.platform == "win32":
+    import msvcrt
+
+    def _lock_file(fh: IO[bytes]) -> None:
+        while True:
+            fh.seek(0)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except PermissionError:  # held by someone else
+                time.sleep(0.05)
+
+    def _unlock_file(fh: IO[bytes]) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _lock_file(fh: IO[bytes]) -> None:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+
+    def _unlock_file(fh: IO[bytes]) -> None:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def session_lock(session: Path) -> Iterator[None]:
+    """Hold the session while reading, changing and writing work/ or steps.json.
+
+    Waits for any other holder, in this process or another (`stepcap edit` and a CLI build of
+    the same session). Not reentrant: do not call ``run_build`` or ``load_recording`` inside.
+    The operating system releases it when the process ends, however it ends.
+    """
+    check_session(session)
+    with open(Path(session) / LOCK_FILE, "ab") as fh:
+        _lock_file(fh)
+        try:
+            yield
+        finally:
+            _unlock_file(fh)
+
+
 class EventWriter:
     """Append-only JSONL writer, flushed per line so a crash loses at most one event."""
 
@@ -117,12 +165,17 @@ def is_session(path: Path) -> bool:
     return (Path(path) / EVENTS_FILE).is_file()
 
 
-def load_session(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def check_session(path: Path) -> None:
     path = Path(path)
     if not path.is_dir():
         raise SessionError(f"{path} does not exist or is not a directory")
     if not is_session(path):
         raise SessionError(f"{path} is not a stepcap session (no {EVENTS_FILE})")
+
+
+def load_session(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    path = Path(path)
+    check_session(path)
     meta: dict[str, Any] = {}
     if (path / SESSION_FILE).is_file():
         meta = read_json(path / SESSION_FILE)

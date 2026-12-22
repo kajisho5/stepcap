@@ -193,6 +193,7 @@ def collect_probes(include_hooks: bool = True) -> dict[str, Any]:
 
     cmd = screen_blur.locate()
     p["secrets"] = " ".join(cmd) if cmd else None
+    p["secrets_problem"] = screen_blur.engine_problem(cmd) if cmd else None
     return p
 
 
@@ -418,7 +419,18 @@ def evaluate(p: dict[str, Any]) -> list[Check]:
             )
     if "secrets" in p:
         label = "Blur secrets seen on screen (build)"
-        if p["secrets"]:
+        if p["secrets"] and p.get("secrets_problem"):
+            checks.append(
+                Check(
+                    "secrets",
+                    INFO,
+                    label,
+                    f"detection-skill: {p['secrets']}, but {p['secrets_problem']}; "
+                    "screenshots are not checked (blur by hand)",
+                    f"install tesseract with English data, then run: {p['secrets']} doctor",
+                )
+            )
+        elif p["secrets"]:
             checks.append(Check("secrets", OK, label, f"detection-skill: {p['secrets']}"))
         else:
             from stepcap.build.screen_blur import ENV_COMMAND, REPO_URL
