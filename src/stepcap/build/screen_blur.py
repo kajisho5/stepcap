@@ -99,6 +99,22 @@ def missing_message() -> str:
     )
 
 
+def engine_problem(command: list[str], runner: Runner | None = None) -> str | None:
+    """Why ``command`` cannot read a screenshot (from ``detection doctor``), or None."""
+    try:
+        _code, stdout, _stderr = (runner or _run)([*command, "doctor", "--json"])
+        checks = json.loads(stdout)["checks"]
+        found = checks["tesseract"]["status"] != "MISSING"
+        langs = checks["tessdata"]["langs"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+        return f"`detection doctor` gave no usable answer ({type(exc).__name__})"
+    if not found:
+        return "tesseract was not found"
+    if "eng" not in langs:
+        return "tesseract has no English data (eng)"
+    return None
+
+
 def _run(cmd: list[str]) -> tuple[int, str, str]:
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
     return p.returncode, p.stdout, p.stderr
@@ -254,9 +270,9 @@ class ScanResult:
 def _forget_undone(session: Path, state: dict[str, Any]) -> None:
     """Drop blur records that no longer match ``work/``.
 
-    A work copy identical to raw/ was reset by a person (`stepcap edit` Reset image, even
-    one racing a build): its records go, and it stays checked. A missing work copy is
-    recreated from raw/ unblurred, so that screenshot is checked again.
+    A work copy identical to raw/ was reset by a person (`stepcap edit` Reset image): its
+    records go, and it stays checked. A missing work copy is recreated from raw/ unblurred,
+    so that screenshot is checked again.
     """
     from stepcap.build import steps as steps_mod
 

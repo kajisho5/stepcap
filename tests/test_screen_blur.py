@@ -313,3 +313,74 @@ def test_records_follow_work_copies(demo_session, monkeypatch):
     assert a not in {x["screenshot"] for x in after}
     assert b in {x["screenshot"] for x in after}
     assert len(runner.calls) == calls + 1
+
+
+@pytest.mark.parametrize(
+    ("tesseract", "langs", "problem"),
+    [
+        ("OK", ["eng", "jpn"], None),
+        ("OK", ["eng"], None),  # detection-skill also wants jpn; stepcap reads English only
+        ("MISSING", [], "not found"),
+        ("OK", ["jpn"], "no English data"),
+    ],
+)
+def test_engine_problem_reads_detection_doctor(tesseract, langs, problem):
+    checks = {"tesseract": {"status": tesseract}, "tessdata": {"langs": langs}}
+    calls = []
+
+    def run(cmd):
+        calls.append(cmd)
+        return 3, json.dumps({"ok": False, "checks": checks}), ""
+
+    got = ss.engine_problem(["detection"], run)
+    assert calls == [["detection", "doctor", "--json"]]
+    assert got is None if problem is None else problem in got
+
+
+def test_engine_problem_when_doctor_gives_no_answer():
+    assert "no usable answer" in ss.engine_problem(["detection"], lambda cmd: (2, "usage", ""))
+
+
+def test_an_edit_during_a_build_is_not_lost(demo_session, monkeypatch):
+    """The build may run in another process, so its lock has to be on the session."""
+    import subprocess
+    import sys
+    import time
+
+    from stepcap.edit.server import EditApp
+
+    run_build(demo_session, BuildOptions(secret_scan=False))
+    app = EditApp(demo_session)
+    steps = [{"id": s["id"]} for s in app.get_steps()["doc"]["steps"]]
+    started = demo_session.parent / "started"
+    # a build whose first screenshot takes a while to read
+    code = f"""
+import time
+from pathlib import Path
+from stepcap.build import screen_blur
+from stepcap.build.pipeline import BuildOptions, run_build
+
+def slow(image, command, runner=None):
+    if not Path({str(started)!r}).exists():
+        Path({str(started)!r}).touch()
+        time.sleep(1.5)
+    return [], {{}}
+
+screen_blur.read_words = slow
+screen_blur.locate = lambda: ["detection"]
+run_build(Path({str(demo_session)!r}), BuildOptions())
+"""
+    build = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        deadline = time.monotonic() + 60
+        while not started.exists():
+            assert build.poll() is None and time.monotonic() < deadline
+            time.sleep(0.02)
+        app.save_steps({"steps": steps, "title": "Typed during the build"})
+        assert build.wait(timeout=60) == 0
+    finally:
+        build.kill()
+        build.wait()
+    doc = read_json(demo_session / "steps.json")
+    assert doc["title"] == "Typed during the build"
+    assert doc["screen_secrets"]["checked"]
